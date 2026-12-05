@@ -11,16 +11,31 @@ const state = {
   pageKinds: {},
   questions: [],
   selectedIdx: -1,
-  drag: null
+  drag: null,
+  draw: null
 };
 
-['apiKey', 'model', 'topicsList'].forEach((id) => {
-  const saved = localStorage.getItem('exam_pwa_' + id);
-  if (saved !== null) $('#' + id).value = saved;
-  $('#' + id).addEventListener('input', () => {
-    localStorage.setItem('exam_pwa_' + id, $('#' + id).value);
-    syncJson();
-  });
+const TOPIC_KEYWORDS = [
+  [/fraction|\d\s*\/\s*\d/i, 'Fractions'],
+  [/percent|%|discount|gst|interest/i, 'Percentage'],
+  [/ratio/i, 'Ratio'],
+  [/algebra|simplify|evaluate/i, 'Algebra'],
+  [/area|perimeter/i, 'Area and Perimeter'],
+  [/volume|litre|cuboid|cube|tank/i, 'Volume'],
+  [/angle|triangle|parallelogram|rhombus|trapezium|circle|radius|diameter|circumference/i, 'Geometry'],
+  [/average|mean/i, 'Average'],
+  [/speed|distance|time taken|km\/h/i, 'Speed'],
+  [/pie chart|bar graph|line graph|table/i, 'Data Analysis'],
+  [/decimal/i, 'Decimals'],
+  [/whole number|estimate|round off|factors|multiples/i, 'Whole Numbers']
+];
+
+const savedTopics = localStorage.getItem('exam_pwa_topicsList');
+if (savedTopics !== null) $('#topicsList').value = savedTopics;
+$('#topicsList').addEventListener('input', () => {
+  localStorage.setItem('exam_pwa_topicsList', $('#topicsList').value);
+  renderQuestions();
+  syncJson();
 });
 
 ['pTitle', 'pLevel', 'pSubject', 'pSchool', 'pYear', 'pTerm'].forEach((id) => {
@@ -35,6 +50,25 @@ function setStatus(msg, type = '') {
   const el = $('#status');
   el.textContent = msg;
   el.className = 'status ' + type;
+}
+
+function getAllowedTopics() {
+  return $('#topicsList').value
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function guessTopicFromText(text) {
+  const allowed = getAllowedTopics();
+  if (!allowed.length || !text) return '';
+  for (const [re, kw] of TOPIC_KEYWORDS) {
+    if (re.test(text)) {
+      const match = allowed.find((t) => t.toLowerCase().includes(kw.toLowerCase()));
+      if (match) return match;
+    }
+  }
+  return '';
 }
 
 $('#pdfFile').addEventListener('change', async (e) => {
@@ -85,176 +119,160 @@ async function renderPage(num) {
   renderBoxes();
 }
 
-async function pageToBase64Jpeg(num) {
-  const page = await state.pdf.getPage(num);
-  const vp = page.getViewport({ scale: 1.5 });
-  const off = document.createElement('canvas');
-  off.width = Math.round(vp.width);
-  off.height = Math.round(vp.height);
-  await page.render({ canvasContext: off.getContext('2d'), viewport: vp }).promise;
-  const dataUrl = off.toDataURL('image/jpeg', 0.85);
-  return dataUrl.split(',')[1];
-}
+// Local PDF text-layer question detector (no API key needed)
+async function detectQuestionsOnPage(pageNum) {
+  const page = await state.pdf.getPage(pageNum);
+  const vp = page.getViewport({ scale: 1.0 });
+  const W = vp.width;
+  const H = vp.height;
+  const tc = await page.getTextContent();
 
-function buildPayload(base64Jpeg, pageNum) {
-  const allowedTopics = $('#topicsList').value
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const level = $('#pLevel').value.trim() || 'P6';
-  const subject = $('#pSubject').value.trim() || 'Maths';
+  const items = tc.items
+    .filter((it) => it.str && it.str.trim())
+    .map((it) => {
+      const x = it.transform[4];
+      const yTop = H - it.transform[5];
+      return { str: it.str.trim(), x, yTop, w: it.width || 10 };
+    });
 
-  const prompt = [
-    `Extract all exam questions on page ${pageNum} of this ${level} ${subject} exam paper.`,
-    `Return ONLY valid JSON (no markdown fences) matching this exact schema:`,
-    `{`,
-    `  "page_kind": "q" | "a" | "x",`,
-    `  "questions": [`,
-    `    {`,
-    `      "number": "1",`,
-    `      "type": "mcq" | "number" | "text" | "truefalse" | "multiblank" | "equation" | "open",`,
-    `      "topic": "${allowedTopics[0] || level + ': Topic'}",`,
-    `      "difficulty": "easy" | "medium" | "hard",`,
-    `      "marks": 1,`,
-    `      "text": "Full question text",`,
-    `      "options": ["opt 1", "opt 2", "opt 3", "opt 4"],`,
-    `      "answer": 1,`,
-    `      "answerText": "",`,
-    `      "explanation": "Concise worked solution",`,
-    `      "page": ${pageNum},`,
-    `      "box": [0.04, 0.10, 0.92, 0.20]`,
-    `    }`,
-    `  ]`,
-    `}`,
-    `Rules for box: [fx, fy, fw, fh] where each value is normalized between 0.0 and 1.0 relative to page width and height (fx=left/W, fy=top/H, fw=width/W, fh=height/H), covering the full question including diagrams and options.`,
-    `Rules for answer: mcq uses 1..4; number uses a number without units; truefalse uses true/false; multiblank uses an array of strings with blanks as ____ in text; equation uses string like "3 + 5 = 8".`,
-    allowedTopics.length
-      ? `Choose topic strictly from this list if applicable:\n${allowedTopics.join('\n')}`
-      : ''
-  ].join('\n');
-
-  return {
-    contents: [
-      {
-        parts: [
-          { text: prompt },
-          { inlineData: { mimeType: 'image/jpeg', data: base64Jpeg } }
-        ]
-      }
-    ],
-    generationConfig: {
-      responseMimeType: 'application/json'
-    }
-  };
-}
-
-async function extractSinglePage(pageNum) {
-  const apiKey = $('#apiKey').value.trim();
-  const model = $('#model').value.trim() || 'gemini-3.8-flash';
-  if (!apiKey) throw new Error('Enter your Gemini API key first.');
-  if (!state.pdf) throw new Error('Select a PDF first.');
-
-  const b64 = await pageToBase64Jpeg(pageNum);
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildPayload(b64, pageNum))
-  });
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`API ${res.status}: ${txt.slice(0, 200)}`);
+  const fullText = items.map((i) => i.str).join(' ');
+  if (/answer\s*key|answers\s*to|marking\s*scheme/i.test(fullText) && items.length < 180) {
+    state.pageKinds[String(pageNum)] = 'a';
+    if (pageNum === state.pageNo) $('#pageKind').value = 'a';
+    return 0;
   }
-  const data = await res.json();
-  const raw = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-  const parsed = JSON.parse(raw.replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, ''));
 
-  if (parsed.page_kind) {
-    state.pageKinds[String(pageNum)] = parsed.page_kind;
-    if (pageNum === state.pageNo) $('#pageKind').value = parsed.page_kind;
+  // Group text items into horizontal lines by yTop
+  items.sort((a, b) => a.yTop - b.yTop || a.x - b.x);
+  const lines = [];
+  for (const it of items) {
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(last.yTop - it.yTop) < 7) {
+      last.parts.push(it);
+    } else {
+      lines.push({ yTop: it.yTop, parts: [it] });
+    }
+  }
+
+  // Find question starts near left margin
+  const starts = [];
+  for (const ln of lines) {
+    ln.parts.sort((a, b) => a.x - b.x);
+    const first = ln.parts[0];
+    if (!first || first.x > W * 0.22) continue;
+    const joined = ln.parts.map((p) => p.str).join(' ');
+    const m = joined.match(/^(?:Q\s*)?(\d{1,2})\s*[.):](?:\s|$)/i);
+    if (m) {
+      const qNum = m[1];
+      if (!starts.length || starts[starts.length - 1].num !== qNum) {
+        starts.push({ num: qNum, yTop: ln.yTop });
+      }
+    }
   }
 
   state.questions = state.questions.filter((q) => Number(q.page) !== Number(pageNum));
+  if (!starts.length) return 0;
 
-  const items = Array.isArray(parsed.questions) ? parsed.questions : [];
-  items.forEach((it, idx) => {
-    const box = Array.isArray(it.box) && it.box.length === 4
-      ? it.box.map(clamp01)
-      : [0.05, Math.min(0.8, 0.08 + idx * 0.18), 0.9, 0.16];
+  starts.forEach((st, idx) => {
+    const topPx = Math.max(0, st.yTop - 14);
+    const nextY = idx + 1 < starts.length ? starts[idx + 1].yTop - 10 : H * 0.93;
+    const botPx = Math.min(H * 0.96, Math.max(topPx + 45, nextY));
+
+    const sliceText = lines
+      .filter((ln) => ln.yTop >= st.yTop - 2 && ln.yTop < nextY)
+      .map((ln) => ln.parts.map((p) => p.str).join(' '))
+      .join(' ')
+      .replace(/^(?:Q\s*)?\d{1,2}\s*[.):]\s*/i, '')
+      .trim();
+
+    const hasOptions = /\(\s*1\s*\).*\(\s*2\s*\)/.test(sliceText);
+
     state.questions.push({
-      number: String(it.number ?? state.questions.length + 1),
-      type: it.type || 'mcq',
-      topic: it.topic || '',
-      difficulty: it.difficulty || 'medium',
-      marks: Number(it.marks) || 1,
-      text: it.text || '',
-      options: Array.isArray(it.options) ? it.options : [],
-      answer: it.answer ?? 1,
-      answerText: it.answerText || '',
-      explanation: it.explanation || '',
+      number: st.num,
+      type: hasOptions ? 'mcq' : 'number',
+      topic: guessTopicFromText(sliceText),
+      difficulty: 'medium',
+      marks: hasOptions ? 1 : 2,
+      text: sliceText,
+      options: hasOptions ? ['Option 1', 'Option 2', 'Option 3', 'Option 4'] : [],
+      answer: hasOptions ? 1 : 0,
+      answerText: '',
+      explanation: '',
       page: pageNum,
-      box
+      box: [
+        0.04,
+        clamp01(topPx / H),
+        0.92,
+        clamp01((botPx - topPx) / H)
+      ]
     });
   });
+
+  return starts.length;
 }
 
-$('#extractPage').onclick = async () => {
-  const btn = $('#extractPage');
-  btn.disabled = true;
+$('#autoDetectPage').onclick = async () => {
+  if (!state.pdf) return setStatus('Select a PDF first.', 'err');
   try {
-    setStatus(`Extracting page ${state.pageNo}…`);
-    await extractSinglePage(state.pageNo);
+    setStatus(`Scanning page ${state.pageNo}…`);
+    const count = await detectQuestionsOnPage(state.pageNo);
     renderBoxes();
     renderQuestions();
     syncJson();
-    setStatus(`Page ${state.pageNo} extracted.`, 'ok');
+    setStatus(
+      count
+        ? `Found ${count} question box(es) on page ${state.pageNo}. Drag to adjust if needed.`
+        : `No text-layer question numbers detected on page ${state.pageNo} (might be scanned image—draw boxes manually by dragging on the page).`,
+      count ? 'ok' : ''
+    );
   } catch (err) {
     setStatus(err.message, 'err');
-  } finally {
-    btn.disabled = false;
   }
 };
 
-$('#extractAll').onclick = async () => {
-  const btn = $('#extractAll');
-  btn.disabled = true;
+$('#autoDetectAll').onclick = async () => {
+  if (!state.pdf) return setStatus('Select a PDF first.', 'err');
   try {
+    let total = 0;
     for (let p = 1; p <= state.numPages; p++) {
-      setStatus(`Extracting page ${p} of ${state.numPages}…`);
-      await extractSinglePage(p);
-      renderQuestions();
-      syncJson();
+      if ((state.pageKinds[String(p)] || 'q') !== 'q') continue;
+      setStatus(`Scanning page ${p} of ${state.numPages}…`);
+      total += await detectQuestionsOnPage(p);
     }
     await renderPage(state.pageNo);
-    setStatus(`Completed all ${state.numPages} pages.`, 'ok');
+    renderQuestions();
+    syncJson();
+    setStatus(`Done. Found ${total} question box(es) across PDF.`, 'ok');
   } catch (err) {
     setStatus(err.message, 'err');
-  } finally {
-    btn.disabled = false;
   }
 };
 
-$('#addManualBox').onclick = () => {
-  if (!state.pdf) return;
-  state.questions.push({
-    number: String(state.questions.length + 1),
-    type: 'mcq',
-    topic: '',
-    difficulty: 'medium',
-    marks: 1,
-    text: '',
-    options: [],
-    answer: 1,
-    answerText: '',
-    explanation: '',
-    page: state.pageNo,
-    box: [0.05, 0.1, 0.9, 0.2]
-  });
-  state.selectedIdx = state.questions.length - 1;
-  renderBoxes();
-  renderQuestions();
-  syncJson();
-};
+// Draw new box by dragging on empty page canvas
+const stage = $('#stage');
+const rubber = $('#rubber');
+
+stage.addEventListener('pointerdown', (e) => {
+  if (!state.pdf || e.target.closest('.qbox')) return;
+  const rect = stage.getBoundingClientRect();
+  const x = clamp01((e.clientX - rect.left) / rect.width);
+  const y = clamp01((e.clientY - rect.top) / rect.height);
+  state.draw = { startX: x, startY: y, curX: x, curY: y };
+  rubber.style.display = 'block';
+  updateRubber();
+});
+
+function updateRubber() {
+  if (!state.draw) return;
+  const l = Math.min(state.draw.startX, state.draw.curX);
+  const t = Math.min(state.draw.startY, state.draw.curY);
+  const w = Math.abs(state.draw.curX - state.draw.startX);
+  const h = Math.abs(state.draw.curY - state.draw.startY);
+  rubber.style.left = `${l * 100}%`;
+  rubber.style.top = `${t * 100}%`;
+  rubber.style.width = `${w * 100}%`;
+  rubber.style.height = `${h * 100}%`;
+}
 
 function renderBoxes() {
   const container = $('#boxes');
@@ -296,6 +314,13 @@ function renderBoxes() {
 }
 
 window.addEventListener('pointermove', (e) => {
+  if (state.draw) {
+    const rect = stage.getBoundingClientRect();
+    state.draw.curX = clamp01((e.clientX - rect.left) / rect.width);
+    state.draw.curY = clamp01((e.clientY - rect.top) / rect.height);
+    updateRubber();
+    return;
+  }
   if (!state.drag) return;
   const d = state.drag;
   const dx = (e.clientX - d.startX) / d.rectW;
@@ -311,6 +336,34 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerup', () => {
+  if (state.draw) {
+    const l = Math.min(state.draw.startX, state.draw.curX);
+    const t = Math.min(state.draw.startY, state.draw.curY);
+    const w = Math.abs(state.draw.curX - state.draw.startX);
+    const h = Math.abs(state.draw.curY - state.draw.startY);
+    state.draw = null;
+    rubber.style.display = 'none';
+    if (w > 0.03 && h > 0.02) {
+      state.questions.push({
+        number: String(state.questions.length + 1),
+        type: 'mcq',
+        topic: '',
+        difficulty: 'medium',
+        marks: 1,
+        text: '',
+        options: ['Option 1', 'Option 2', 'Option 3', 'Option 4'],
+        answer: 1,
+        answerText: '',
+        explanation: '',
+        page: state.pageNo,
+        box: [l, t, w, h]
+      });
+      state.selectedIdx = state.questions.length - 1;
+      renderBoxes();
+      renderQuestions();
+      syncJson();
+    }
+  }
   if (state.drag) {
     state.drag = null;
     syncJson();
@@ -323,11 +376,24 @@ function highlightCard() {
   });
 }
 
+function renderTopicInput(q) {
+  const allowed = getAllowedTopics();
+  if (!allowed.length) {
+    return `<input data-f="topic" value="${esc(q.topic)}" placeholder="Leave blank or type topic" />`;
+  }
+  return `
+    <select data-f="topic">
+      <option value="">(Blank — choose later)</option>
+      ${allowed.map((t) => `<option value="${esc(t)}" ${q.topic === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+    </select>
+  `;
+}
+
 function renderQuestions() {
   const list = $('#qList');
   $('#qCount').textContent = state.questions.length;
   if (!state.questions.length) {
-    list.innerHTML = '<p class="hint">No questions extracted yet.</p>';
+    list.innerHTML = '<p class="hint">Click "Auto-Detect Boxes on Page" or drag a box on the PDF page above.</p>';
     return;
   }
   list.innerHTML = state.questions
@@ -342,7 +408,7 @@ function renderQuestions() {
                 .map((t) => `<option value="${t}" ${q.type === t ? 'selected' : ''}>${t}</option>`).join('')}
             </select>
           </label></div>
-          <div><label>Topic<input data-f="topic" value="${esc(q.topic)}" /></label></div>
+          <div><label>Topic (optional)${renderTopicInput(q)}</label></div>
           <div><label>Difficulty
             <select data-f="difficulty">
               ${['easy','medium','hard'].map((d) => `<option value="${d}" ${q.difficulty === d ? 'selected' : ''}>${d}</option>`).join('')}
@@ -351,7 +417,7 @@ function renderQuestions() {
           <div><label>Answer<input data-f="answer" value="${esc(Array.isArray(q.answer) ? q.answer.join(', ') : String(q.answer))}" /></label></div>
         </div>
         <div style="margin-top:8px">
-          <label>Question Text<textarea data-f="text" rows="2">${esc(q.text)}</textarea></label>
+          <label>Question Text (optional when box is used)<textarea data-f="text" rows="2">${esc(q.text)}</textarea></label>
         </div>
         <div class="bar">
           <button class="ghost" data-act="goPage">Show Page ${q.page}</button>
@@ -369,7 +435,7 @@ function renderQuestions() {
       highlightCard();
     };
     card.querySelectorAll('[data-f]').forEach((inp) => {
-      inp.oninput = () => {
+      const handler = () => {
         const f = inp.dataset.f;
         const item = state.questions[idx];
         if (f === 'page') item.page = Number(inp.value) || 1;
@@ -385,6 +451,8 @@ function renderQuestions() {
         renderBoxes();
         syncJson();
       };
+      inp.oninput = handler;
+      inp.onchange = handler;
     });
     card.querySelector('[data-act="goPage"]').onclick = async (e) => {
       e.stopPropagation();

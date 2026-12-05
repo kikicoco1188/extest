@@ -1,6 +1,6 @@
 {
-  "name": "Exam JSON Extractor",
-  "short_name": "ExamJSON",
+  "name": "Exam PDF Box Tool",
+  "short_name": "ExamBox",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#f8f6f0",

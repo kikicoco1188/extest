@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#1d2b53" />
   <link rel="manifest" href="manifest.json" />
-  <title>Exam JSON & Box Extractor (Test PWA)</title>
+  <title>Exam PDF → JSON Box Tool</title>
   <style>
     :root { --ink:#1d2b53; --bg:#f8f6f0; --card:#fff; --line:#d8d0be; --acc:#ffc93c; --bad:#c62828; --ok:#1b5e20; }
     * { box-sizing:border-box; }
@@ -13,7 +13,7 @@
     .wrap { max-width:1120px; margin:0 auto; padding:16px; }
     h1 { margin:0 0 12px; font-size:1.35rem; }
     .card { background:var(--card); border:2px solid var(--ink); border-radius:12px; padding:14px; margin-bottom:14px; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; }
     label { display:block; font-size:.82rem; font-weight:700; margin-bottom:4px; }
     input, select, textarea { width:100%; padding:8px 10px; border:1.5px solid var(--ink); border-radius:8px; font:inherit; background:#fff; color:var(--ink); }
     textarea { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.84rem; }
@@ -22,12 +22,13 @@
     button.acc { background:var(--acc); color:var(--ink); }
     button.ghost { background:#fff; color:var(--ink); border:1.5px solid var(--ink); }
     button:disabled { opacity:.45; cursor:not-allowed; }
-    .stage-wrap { position:relative; display:inline-block; max-width:100%; border:1.5px solid var(--line); background:#fff; }
+    .stage-wrap { position:relative; display:inline-block; max-width:100%; border:1.5px solid var(--line); background:#fff; touch-action:none; cursor:crosshair; }
     #cv { display:block; max-width:100%; height:auto; }
     #boxes { position:absolute; inset:0; }
-    .qbox { position:absolute; border:2px solid #0b7285; background:rgba(11,114,133,.12); cursor:pointer; }
+    #rubber { position:absolute; border:2px dashed var(--bad); background:rgba(198,40,40,.14); display:none; pointer-events:none; }
+    .qbox { position:absolute; border:2px solid #0b7285; background:rgba(11,114,133,.12); cursor:move; }
     .qbox.active { border:2.5px solid var(--bad); background:rgba(198,40,40,.14); z-index:2; }
-    .qbox span { position:absolute; top:-1px; left:-1px; background:#0b7285; color:#fff; font:700 11px/1 sans-serif; padding:2px 5px; }
+    .qbox span { position:absolute; top:-1px; left:-1px; background:#0b7285; color:#fff; font:700 11px/1 sans-serif; padding:2px 5px; pointer-events:none; }
     .qbox.active span { background:var(--bad); }
     .qitem { border:1.5px solid var(--line); border-radius:10px; padding:10px; margin-bottom:10px; background:#fff; }
     .qitem.active { border-color:var(--bad); box-shadow:0 0 0 2px rgba(198,40,40,.15); }
@@ -39,18 +40,10 @@
 </head>
 <body>
   <div class="wrap">
-    <h1>Exam PDF → #impb JSON Extractor</h1>
+    <h1>Exam PDF → JSON Box Tool (No API Key)</h1>
 
     <div class="card">
       <div class="grid">
-        <div>
-          <label>Gemini API Key (saved locally)</label>
-          <input id="apiKey" type="password" placeholder="AIza..." />
-        </div>
-        <div>
-          <label>Model</label>
-          <input id="model" value="gemini-3.8-flash" />
-        </div>
         <div>
           <label>Paper PDF</label>
           <input id="pdfFile" type="file" accept="application/pdf" />
@@ -81,10 +74,12 @@
         </div>
       </div>
 
-      <div style="margin-top:10px">
-        <label>Allowed Topics (one per line, e.g. <code>P6: Percentage</code> — saved locally)</label>
-        <textarea id="topicsList" rows="3" placeholder="P6: Fractions&#10;P6: Percentage&#10;P6: Ratio&#10;P6: Algebra&#10;P6: Area and Volume"></textarea>
-      </div>
+      <details style="margin-top:10px">
+        <summary style="cursor:pointer;font-weight:700;font-size:.88rem">Optional: Paste Topic List (or leave blank to pick later in admin.html)</summary>
+        <div style="margin-top:6px">
+          <textarea id="topicsList" rows="3" placeholder="Optional — paste one per line (e.g. P6: Percentage) to auto-match or pick from dropdown. Saved in browser."></textarea>
+        </div>
+      </details>
 
       <div class="bar">
         <button id="prevPage" class="ghost">← Prev Page</button>
@@ -95,27 +90,27 @@
           <option value="a">Page kind: Answer sheet (a)</option>
           <option value="x">Page kind: Skip (x)</option>
         </select>
-        <button id="extractPage" class="acc">Extract This Page</button>
-        <button id="extractAll" class="ghost">Extract All Pages</button>
+        <button id="autoDetectPage" class="acc">Auto-Detect Boxes on Page</button>
+        <button id="autoDetectAll" class="ghost">Auto-Detect All Question Pages</button>
       </div>
       <div id="status" class="status"></div>
     </div>
 
     <div class="card">
       <div class="bar">
-        <strong>Page Preview & Box Adjuster</strong>
-        <span class="hint">Click a question box to select it, then drag inside it to move or drag its bottom-right handle to resize.</span>
-        <button id="addManualBox" class="ghost">+ Add Box on Page</button>
+        <strong>Page Preview</strong>
+        <span class="hint">Drag on blank page to draw a box · Click a box to move or resize bottom-right corner.</span>
       </div>
-      <div class="stage-wrap">
+      <div class="stage-wrap" id="stage">
         <canvas id="cv"></canvas>
         <div id="boxes"></div>
+        <div id="rubber"></div>
       </div>
     </div>
 
     <div class="card">
       <div class="bar">
-        <strong>Extracted Questions (<span id="qCount">0</span>)</strong>
+        <strong>Questions (<span id="qCount">0</span>)</strong>
         <button id="copyJson" class="acc">Copy JSON for admin.html</button>
         <button id="downloadJson" class="ghost">Download .json</button>
         <button id="clearQs" class="ghost">Clear All</button>

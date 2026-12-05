@@ -1,4 +1,4 @@
-const CACHE = 'exam-json-extractor-v1';
+const CACHE = 'exam-pdf-box-tool-v2';
 const ASSETS = ['./', './index.html', './app.js', './manifest.json'];
 
 self.addEventListener('install', (e) => {
