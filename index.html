@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#1d2b53" />
   <link rel="manifest" href="manifest.json" />
-  <title>Exam PDF → JSON Box Tool</title>
+  <title>Scanned Exam PDF → JSON Box Tool</title>
   <style>
     :root { --ink:#1d2b53; --bg:#f8f6f0; --card:#fff; --line:#d8d0be; --acc:#ffc93c; --bad:#c62828; --ok:#1b5e20; }
     * { box-sizing:border-box; }
@@ -40,7 +40,7 @@
 </head>
 <body>
   <div class="wrap">
-    <h1>Exam PDF → JSON Box Tool (No API Key)</h1>
+    <h1>Scanned Exam PDF → JSON Box Tool</h1>
 
     <div class="card">
       <div class="grid">
@@ -90,8 +90,8 @@
           <option value="a">Page kind: Answer sheet (a)</option>
           <option value="x">Page kind: Skip (x)</option>
         </select>
-        <button id="autoDetectPage" class="acc">Auto-Detect Boxes on Page</button>
-        <button id="autoDetectAll" class="ghost">Auto-Detect All Question Pages</button>
+        <button id="ocrDetectPage" class="acc">OCR Detect Boxes + Answers</button>
+        <button id="evenSplit" class="ghost">Split Evenly (2 / 3 / 4 rows)</button>
       </div>
       <div id="status" class="status"></div>
     </div>
@@ -122,6 +122,7 @@
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

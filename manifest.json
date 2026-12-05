@@ -1,5 +1,5 @@
 {
-  "name": "Exam PDF Box Tool",
+  "name": "Scanned Exam PDF Box Tool",
   "short_name": "ExamBox",
   "start_url": "./index.html",
   "display": "standalone",
