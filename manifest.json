@@ -1,0 +1,9 @@
+{
+  "name": "Exam JSON Extractor",
+  "short_name": "ExamJSON",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f8f6f0",
+  "theme_color": "#1d2b53",
+  "icons": []
+}
