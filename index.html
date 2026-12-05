@@ -90,7 +90,8 @@
           <option value="a">Page kind: Answer sheet (a)</option>
           <option value="x">Page kind: Skip (x)</option>
         </select>
-        <button id="ocrDetectPage" class="acc">OCR Detect Boxes + Answers</button>
+        <button id="scanAllPages" class="acc">Scan Entire PDF (All Pages)</button>
+        <button id="ocrDetectPage" class="ghost">Scan This Page Only</button>
         <button id="evenSplit" class="ghost">Split Evenly (2 / 3 / 4 rows)</button>
       </div>
       <div id="status" class="status"></div>
@@ -99,7 +100,7 @@
     <div class="card">
       <div class="bar">
         <strong>Page Preview</strong>
-        <span class="hint">Drag on blank page to draw a box · Click a box to move or resize bottom-right corner.</span>
+        <span class="hint">Drag on blank page to draw a box (hold Shift when drawing a box to mark it as a shared picture/stem for parts a, b, c) · Click a box to move or resize bottom-right corner.</span>
       </div>
       <div class="stage-wrap" id="stage">
         <canvas id="cv"></canvas>

@@ -10,6 +10,7 @@ const state = {
   pageNo: 1,
   pageKinds: {},
   questions: [],
+  sharedPassages: [], // { page, box, range }
   selectedIdx: -1,
   drag: null,
   draw: null,
@@ -86,7 +87,6 @@ function solveSimpleMath(text) {
     .replace(/÷/g, '/')
     .replace(/−/g, '-');
 
-  // Direct arithmetic expression like "25 + 37 = ?" or "12 x 8"
   const eqMatch = clean.match(/(\d+(?:\.\d+)?)\s*([+\-*/])\s*(\d+(?:\.\d+)?)\s*(?:=|\?|$)/);
   if (eqMatch) {
     const a = parseFloat(eqMatch[1]);
@@ -111,6 +111,7 @@ $('#pdfFile').addEventListener('change', async (e) => {
     state.pageNo = 1;
     state.pageKinds = {};
     state.questions = [];
+    state.sharedPassages = [];
     state.selectedIdx = -1;
     if (!$('#pTitle').value.trim()) {
       $('#pTitle').value = file.name.replace(/\.pdf$/i, '');
@@ -153,8 +154,7 @@ function parseAnswerPairsFromOcr(fullText) {
   const pairs = [];
   for (let i = 0; i < lines.length; i++) {
     const L = lines[i];
-    // Horizontal table style: "Q1 Q2 Q3" on one line, "2 4 1" on next line
-    const isHeaderRow = /^(?:Q\s*\d+[a-z]?\s*[|:]?\s*){3,}$/i.test(L);
+    const isHeaderRow = /^(?:Q\s*\d+(?:[a-z])?\s*[|:]?\s*){3,}$/i.test(L);
     if (isHeaderRow && lines[i + 1]) {
       const nums = L.match(/\d+[a-z]?/gi) || [];
       const vals = lines[i + 1].split(/[\s|]+/).filter(Boolean);
@@ -170,126 +170,242 @@ function parseAnswerPairsFromOcr(fullText) {
   return pairs;
 }
 
-$('#ocrDetectPage').onclick = async () => {
-  if (!state.pdf) return setStatus('Select a PDF first.', 'err');
-  const btn = $('#ocrDetectPage');
-  btn.disabled = true;
-  try {
-    setStatus(`Running OCR on page ${state.pageNo}…`);
-    const cv = $('#cv');
-    const W = cv.width;
-    const H = cv.height;
-    const worker = await Tesseract.createWorker('eng');
-    const res = await worker.recognize(cv);
-    await worker.terminate();
+// Mode 2: detect main question + sub-parts (a), (b), (c) as 14a, 14b, 14c
+function extractStartsWithSubparts(lines, W) {
+  const starts = [];
+  let currentMain = null;
+  let currentMainTop = null;
 
-    const fullText = res.data.text || '';
-    const isAnsSheet = /answer\s*key|answers\s*to|marking\s*scheme/i.test(fullText);
+  for (const ln of lines) {
+    ln.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    const first = ln.words[0];
+    if (!first) continue;
 
-    if (isAnsSheet || $('#pageKind').value === 'a') {
-      state.pageKinds[String(state.pageNo)] = 'a';
-      $('#pageKind').value = 'a';
-      const pairs = parseAnswerPairsFromOcr(fullText);
-      let matched = 0;
-      for (const [num, rawAns] of pairs) {
-        const q = state.questions.find((x) => String(x.number).toLowerCase() === num);
-        if (!q) continue;
-        if (q.type === 'mcq' && /^[1-4]$/.test(rawAns)) q.answer = Number(rawAns);
-        else if (q.type === 'number' && !isNaN(Number(rawAns))) q.answer = Number(rawAns);
-        else if (q.type === 'truefalse') q.answer = /^true|t|yes$/i.test(rawAns);
-        else q.answer = rawAns;
-        matched++;
-      }
-      renderQuestions();
-      syncJson();
-      setStatus(`Answer page scanned: filled ${matched} answer(s). Please double-check.`, 'ok');
-      return;
-    }
+    const lineText = ln.words.map((w) => w.text.trim()).join(' ').trim();
+    const yTop = Math.min(...ln.words.map((x) => x.bbox.y0));
 
-    const words = (res.data.words || []).filter((w) => w.confidence > 35 && w.text && w.text.trim());
-    words.sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
-
-    const lines = [];
-    for (const w of words) {
-      const yMid = (w.bbox.y0 + w.bbox.y1) / 2;
-      const last = lines[lines.length - 1];
-      if (last && Math.abs(last.yMid - yMid) < 14) {
-        last.words.push(w);
-      } else {
-        lines.push({ yMid, words: [w] });
-      }
-    }
-
-    const starts = [];
-    for (const ln of lines) {
-      ln.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
-      const first = ln.words[0];
-      if (!first || first.bbox.x0 > W * 0.25) continue;
-      const txt = first.text.trim();
-      const m = txt.match(/^(?:Q)?(\d{1,2})[.):]?$/i);
-      if (m) {
-        const n = parseInt(m[1], 10);
+    // Check main question number in left margin
+    if (first.bbox.x0 <= W * 0.25) {
+      const mMain = lineText.match(/^(?:Q)?(\d{1,2})[.):]?$/i);
+      if (mMain) {
+        const n = parseInt(mMain[1], 10);
         const prev = starts[starts.length - 1];
-        if (!prev || (n > prev.n && n - prev.n <= 5)) {
-          starts.push({ num: String(n), n, yTop: Math.min(...ln.words.map((x) => x.bbox.y0)) });
+        const prevN = prev ? parseInt(String(prev.mainNum), 10) : 0;
+        if (!prev || (n > prevN && n - prevN <= 6)) {
+          currentMain = String(n);
+          currentMainTop = yTop;
+          starts.push({
+            number: currentMain,
+            mainNum: currentMain,
+            subpart: '',
+            yTop,
+            mainTop: currentMainTop,
+            isMainHeader: true
+          });
+          continue;
         }
       }
     }
 
-    state.questions = state.questions.filter((q) => Number(q.page) !== Number(state.pageNo));
-
-    if (!starts.length) {
-      renderBoxes();
-      renderQuestions();
-      syncJson();
-      setStatus(`No clear question numbers found on page ${state.pageNo}. Click "Split Evenly" or drag boxes manually.`, '');
-      return;
+    // Check sub-part like "(a)", "a)", "(b)", "b.", "(c)" inside a main question
+    if (currentMain && first.bbox.x0 <= W * 0.35) {
+      const mSub = lineText.match(/^\(?([a-d])\s*[).:]\s*/i);
+      if (mSub) {
+        const sub = mSub[1].toLowerCase();
+        // Replace placeholder main entry on first sub-part so sub-parts become 14a, 14b, 14c
+        const last = starts[starts.length - 1];
+        if (last && last.isMainHeader && last.mainNum === currentMain) {
+          starts.pop();
+        }
+        starts.push({
+          number: currentMain + sub,
+          mainNum: currentMain,
+          subpart: sub,
+          yTop,
+          mainTop: currentMainTop,
+          isMainHeader: false
+        });
+      }
     }
+  }
 
-    starts.forEach((st, idx) => {
-      const topPx = Math.max(0, st.yTop - 12);
-      const nextY = idx + 1 < starts.length ? starts[idx + 1].yTop - 10 : H * 0.93;
-      const botPx = Math.min(H * 0.96, Math.max(topPx + 45, nextY));
+  return starts;
+}
 
-      const sliceText = lines
-        .filter((ln) => ln.yMid >= st.yTop - 6 && ln.yMid < nextY)
-        .map((ln) => ln.words.map((w) => w.text.trim()).join(' '))
-        .join(' ')
-        .replace(/^(?:Q)?\d{1,2}[.):]?\s*/i, '')
-        .trim();
+async function scanPageWithWorker(worker, pageNum) {
+  await renderPage(pageNum);
+  const cv = $('#cv');
+  const W = cv.width;
+  const H = cv.height;
+  const res = await worker.recognize(cv);
 
-      const hasOptions = /\(\s*[1-4a-dA-D]\s*\)/.test(sliceText);
-      const solved = solveSimpleMath(sliceText);
+  const fullText = res.data.text || '';
+  const isAnsSheet = /answer\s*key|answers\s*to|marking\s*scheme/i.test(fullText);
 
-      state.questions.push({
-        number: st.num,
-        type: solved ? solved.type : (hasOptions ? 'mcq' : 'number'),
-        topic: guessTopicFromText(sliceText),
-        difficulty: 'medium',
-        marks: hasOptions ? 1 : 2,
-        text: sliceText,
-        options: hasOptions ? ['Option 1', 'Option 2', 'Option 3', 'Option 4'] : [],
-        answer: solved ? solved.answer : (hasOptions ? 1 : 0),
-        answerText: '',
-        explanation: '',
-        page: state.pageNo,
-        box: [
-          0.04,
-          clamp01(topPx / H),
-          0.92,
-          clamp01((botPx - topPx) / H)
-        ]
-      });
+  if (isAnsSheet || state.pageKinds[String(pageNum)] === 'a') {
+    state.pageKinds[String(pageNum)] = 'a';
+    if (pageNum === state.pageNo) $('#pageKind').value = 'a';
+    const pairs = parseAnswerPairsFromOcr(fullText);
+    let matched = 0;
+    for (const [num, rawAns] of pairs) {
+      const q = state.questions.find((x) => String(x.number).toLowerCase() === num);
+      if (!q) continue;
+      if (q.type === 'mcq' && /^[1-4]$/.test(rawAns)) q.answer = Number(rawAns);
+      else if (q.type === 'number' && !isNaN(Number(rawAns))) q.answer = Number(rawAns);
+      else if (q.type === 'truefalse') q.answer = /^true|t|yes$/i.test(rawAns);
+      else q.answer = rawAns;
+      matched++;
+    }
+    return { kind: 'a', count: matched };
+  }
+
+  const words = (res.data.words || []).filter((w) => w.confidence > 35 && w.text && w.text.trim());
+  words.sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
+
+  const lines = [];
+  for (const w of words) {
+    const yMid = (w.bbox.y0 + w.bbox.y1) / 2;
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(last.yMid - yMid) < 14) {
+      last.words.push(w);
+    } else {
+      lines.push({ yMid, words: [w] });
+    }
+  }
+
+  const starts = extractStartsWithSubparts(lines, W);
+  state.questions = state.questions.filter((q) => Number(q.page) !== Number(pageNum));
+  state.sharedPassages = state.sharedPassages.filter((p) => Number(p.page) !== Number(pageNum));
+
+  if (!starts.length) return { kind: 'q', count: 0 };
+
+  // Group sub-parts by mainNum so if a main question has a shared stem/picture above part (a), we record a shared passage box
+  const byMain = {};
+  starts.forEach((st) => {
+    if (!byMain[st.mainNum]) byMain[st.mainNum] = [];
+    byMain[st.mainNum].push(st);
+  });
+
+  Object.entries(byMain).forEach(([mainNum, group]) => {
+    const firstSub = group[0];
+    if (firstSub && firstSub.subpart && firstSub.mainTop !== null && firstSub.yTop - firstSub.mainTop > 28) {
+      const stemTop = clamp01((firstSub.mainTop - 10) / H);
+      const stemBot = clamp01((firstSub.yTop - 6) / H);
+      if (stemBot - stemTop > 0.025) {
+        const rangeStr = group.map((g) => g.number).join(', ');
+        state.sharedPassages.push({
+          page: pageNum,
+          range: rangeStr,
+          box: [0.04, stemTop, 0.92, stemBot - stemTop]
+        });
+      }
+    }
+  });
+
+  starts.forEach((st, idx) => {
+    const topPx = Math.max(0, st.yTop - 10);
+    const nextY = idx + 1 < starts.length ? starts[idx + 1].yTop - 8 : H * 0.93;
+    const botPx = Math.min(H * 0.96, Math.max(topPx + 42, nextY));
+
+    const sliceText = lines
+      .filter((ln) => ln.yMid >= st.yTop - 4 && ln.yMid < nextY)
+      .map((ln) => ln.words.map((w) => w.text.trim()).join(' '))
+      .join(' ')
+      .replace(/^(?:Q)?\d{1,2}[.):]?\s*/i, '')
+      .replace(/^\(?[a-d]\s*[).:]\s*/i, '')
+      .trim();
+
+    const hasOptions = /\(\s*[1-4a-dA-D]\s*\)/.test(sliceText);
+    const solved = solveSimpleMath(sliceText);
+
+    state.questions.push({
+      number: st.number,
+      type: solved ? solved.type : (hasOptions ? 'mcq' : 'number'),
+      topic: guessTopicFromText(sliceText),
+      difficulty: 'medium',
+      marks: hasOptions ? 1 : 2,
+      text: sliceText,
+      options: hasOptions ? ['Option 1', 'Option 2', 'Option 3', 'Option 4'] : [],
+      answer: solved ? solved.answer : (hasOptions ? 1 : 0),
+      answerText: '',
+      explanation: '',
+      page: pageNum,
+      box: [
+        0.04,
+        clamp01(topPx / H),
+        0.92,
+        clamp01((botPx - topPx) / H)
+      ]
     });
+  });
 
+  return { kind: 'q', count: starts.length };
+}
+
+$('#ocrDetectPage').onclick = async () => {
+  if (!state.pdf) return setStatus('Select a PDF first.', 'err');
+  $('#ocrDetectPage').disabled = true;
+  $('#scanAllPages').disabled = true;
+  try {
+    setStatus(`Scanning page ${state.pageNo}…`);
+    const worker = await Tesseract.createWorker('eng');
+    const out = await scanPageWithWorker(worker, state.pageNo);
+    await worker.terminate();
     renderBoxes();
     renderQuestions();
     syncJson();
-    setStatus(`Detected ${starts.length} box(es) on page ${state.pageNo} (draft answers filled where detected — verify before saving).`, 'ok');
+    setStatus(
+      out.kind === 'a'
+        ? `Answer page scanned: matched ${out.count} answer(s).`
+        : `Page ${state.pageNo}: detected ${out.count} question box(es).`,
+      'ok'
+    );
   } catch (err) {
     setStatus('OCR error: ' + err.message, 'err');
   } finally {
-    btn.disabled = false;
+    $('#ocrDetectPage').disabled = false;
+    $('#scanAllPages').disabled = false;
+  }
+};
+
+$('#scanAllPages').onclick = async () => {
+  if (!state.pdf) return setStatus('Select a PDF first.', 'err');
+  $('#ocrDetectPage').disabled = true;
+  $('#scanAllPages').disabled = true;
+  const origPage = state.pageNo;
+  try {
+    const worker = await Tesseract.createWorker('eng');
+    let qTotal = 0;
+    let ansTotal = 0;
+
+    // Pass 1: scan all non-answer pages for questions & sub-parts
+    for (let p = 1; p <= state.numPages; p++) {
+      if (state.pageKinds[String(p)] === 'x') continue;
+      setStatus(`Scanning page ${p} of ${state.numPages}…`);
+      const out = await scanPageWithWorker(worker, p);
+      if (out.kind === 'q') qTotal += out.count;
+      else if (out.kind === 'a') ansTotal += out.count;
+    }
+
+    // Pass 2: if any answer sheets were seen earlier, re-run answer matching against all extracted questions
+    for (let p = 1; p <= state.numPages; p++) {
+      if (state.pageKinds[String(p)] === 'a') {
+        setStatus(`Matching answers from page ${p}…`);
+        const out = await scanPageWithWorker(worker, p);
+        ansTotal += out.count;
+      }
+    }
+
+    await worker.terminate();
+    await renderPage(origPage);
+    renderQuestions();
+    syncJson();
+    setStatus(`Done scanning all ${state.numPages} pages: ${qTotal} question box(es), ${ansTotal} answer(s) matched.`, 'ok');
+  } catch (err) {
+    setStatus('Scan error: ' + err.message, 'err');
+  } finally {
+    $('#ocrDetectPage').disabled = false;
+    $('#scanAllPages').disabled = false;
   }
 };
 
@@ -336,7 +452,7 @@ stage.addEventListener('pointerdown', (e) => {
   const rect = stage.getBoundingClientRect();
   const x = clamp01((e.clientX - rect.left) / rect.width);
   const y = clamp01((e.clientY - rect.top) / rect.height);
-  state.draw = { startX: x, startY: y, curX: x, curY: y };
+  state.draw = { startX: x, startY: y, curX: x, curY: y, isShared: !!e.shiftKey };
   rubber.style.display = 'block';
   updateRubber();
 });
@@ -356,6 +472,27 @@ function updateRubber() {
 function renderBoxes() {
   const container = $('#boxes');
   container.innerHTML = '';
+
+  // Render shared picture/passage boxes in purple
+  state.sharedPassages.forEach((sp, sIdx) => {
+    if (Number(sp.page) !== Number(state.pageNo)) return;
+    const [fx, fy, fw, fh] = sp.box;
+    const div = document.createElement('div');
+    div.className = 'qbox';
+    div.style.cssText = `left:${fx * 100}%;top:${fy * 100}%;width:${fw * 100}%;height:${fh * 100}%;border-color:#7c3aed;background:rgba(124,58,237,.12);`;
+    div.innerHTML = `<span style="background:#7c3aed">Pic (${esc(sp.range || '?')})</span>`;
+    div.onpointerdown = (e) => {
+      e.stopPropagation();
+      const newRange = prompt('Shared picture applies to questions (e.g. 14a, 14b, 14c):', sp.range || '');
+      if (newRange !== null) {
+        state.sharedPassages[sIdx].range = newRange.trim();
+        renderBoxes();
+        syncJson();
+      }
+    };
+    container.appendChild(div);
+  });
+
   state.questions.forEach((q, idx) => {
     if (Number(q.page) !== Number(state.pageNo) || !Array.isArray(q.box)) return;
     const [fx, fy, fw, fh] = q.box;
@@ -420,27 +557,35 @@ window.addEventListener('pointerup', () => {
     const t = Math.min(state.draw.startY, state.draw.curY);
     const w = Math.abs(state.draw.curX - state.draw.startX);
     const h = Math.abs(state.draw.curY - state.draw.startY);
+    const isShared = state.draw.isShared;
     state.draw = null;
     rubber.style.display = 'none';
     if (w > 0.02 && h > 0.015) {
-      state.questions.push({
-        number: nextQuestionNumber(),
-        type: 'mcq',
-        topic: '',
-        difficulty: 'medium',
-        marks: 1,
-        text: '',
-        options: ['Option 1', 'Option 2', 'Option 3', 'Option 4'],
-        answer: 1,
-        answerText: '',
-        explanation: '',
-        page: state.pageNo,
-        box: [l, t, w, h]
-      });
-      state.selectedIdx = state.questions.length - 1;
-      renderBoxes();
-      renderQuestions();
-      syncJson();
+      if (isShared) {
+        const range = (prompt('Shared picture applies to which questions? (e.g. 14a, 14b, 14c)', '') || '').trim();
+        state.sharedPassages.push({ page: state.pageNo, range, box: [l, t, w, h] });
+        renderBoxes();
+        syncJson();
+      } else {
+        state.questions.push({
+          number: nextQuestionNumber(),
+          type: 'mcq',
+          topic: '',
+          difficulty: 'medium',
+          marks: 1,
+          text: '',
+          options: ['Option 1', 'Option 2', 'Option 3', 'Option 4'],
+          answer: 1,
+          answerText: '',
+          explanation: '',
+          page: state.pageNo,
+          box: [l, t, w, h]
+        });
+        state.selectedIdx = state.questions.length - 1;
+        renderBoxes();
+        renderQuestions();
+        syncJson();
+      }
     }
   }
   if (state.drag) {
@@ -472,14 +617,14 @@ function renderQuestions() {
   const list = $('#qList');
   $('#qCount').textContent = state.questions.length;
   if (!state.questions.length) {
-    list.innerHTML = '<p class="hint">Click "OCR Detect Boxes + Answers", "Split Evenly", or drag a box on the PDF page above.</p>';
+    list.innerHTML = '<p class="hint">Click "Scan Entire PDF (All Pages)", "Split Evenly", or drag a box on the PDF page above.</p>';
     return;
   }
   list.innerHTML = state.questions
     .map((q, i) => `
       <div class="qitem ${i === state.selectedIdx ? 'active' : ''}" data-idx="${i}">
         <div class="grid">
-          <div><label>No.<input data-f="number" value="${esc(q.number)}" /></label></div>
+          <div><label>No. (e.g. 14a)<input data-f="number" value="${esc(q.number)}" /></label></div>
           <div><label>Page<input type="number" data-f="page" value="${q.page}" /></label></div>
           <div><label>Type
             <select data-f="type">
@@ -564,6 +709,7 @@ function buildExportObject() {
   return {
     paper,
     pages: state.pageKinds,
+    sharedPassages: state.sharedPassages,
     questions: state.questions
   };
 }
@@ -589,6 +735,7 @@ $('#downloadJson').onclick = () => {
 
 $('#clearQs').onclick = () => {
   state.questions = [];
+  state.sharedPassages = [];
   state.selectedIdx = -1;
   renderBoxes();
   renderQuestions();
