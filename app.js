@@ -47,6 +47,12 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
+function errMsg(err) {
+  if (!err) return 'Unknown error';
+  if (typeof err === 'string') return err;
+  return err.message || err.error || String(err);
+}
+
 function setStatus(msg, type = '') {
   const el = $('#status');
   el.textContent = msg;
@@ -99,7 +105,7 @@ $('#pdfFile').addEventListener('change', async (e) => {
     syncJson();
     setStatus(`Loaded ${state.numPages} page(s).`, 'ok');
   } catch (err) {
-    setStatus('Could not read PDF: ' + err.message, 'err');
+    setStatus('Could not read PDF: ' + errMsg(err), 'err');
   }
 });
 
@@ -114,20 +120,28 @@ $('#pageKind').onchange = (e) => {
   syncJson();
 };
 
+async function renderPageToOffscreen(num) {
+  const page = await state.pdf.getPage(num);
+  const vp = page.getViewport({ scale: 1.5 });
+  const off = document.createElement('canvas');
+  off.width = Math.max(1, Math.round(vp.width));
+  off.height = Math.max(1, Math.round(vp.height));
+  await page.render({ canvasContext: off.getContext('2d'), viewport: vp }).promise;
+  return off;
+}
+
 async function renderPage(num) {
   state.pageNo = num;
-  const page = await state.pdf.getPage(num);
-  const vp = page.getViewport({ scale: 1.6 });
+  const off = await renderPageToOffscreen(num);
   const cv = $('#cv');
-  cv.width = Math.round(vp.width);
-  cv.height = Math.round(vp.height);
-  await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+  cv.width = off.width;
+  cv.height = off.height;
+  cv.getContext('2d').drawImage(off, 0, 0);
   $('#pageLabel').textContent = `Page ${num} of ${state.numPages}`;
   $('#pageKind').value = state.pageKinds[String(num)] || 'q';
   renderBoxes();
 }
 
-// Parse answer sheets like "Q1) 2", "Q5) a) 78020 b) 40000", "Q9) 35x2=70 450+70=$520"
 function parseAnswerSheetText(fullText) {
   const map = {};
   const blocks = fullText.split(/(?=\bQ\s*\d{1,2}\s*[).:\-])/i);
@@ -140,7 +154,6 @@ function parseAnswerSheetText(fullText) {
       .replace(/\s+/g, ' ')
       .trim();
 
-    // Check if answer has sub-parts a), b), c), d)
     const subMatches = [...body.matchAll(/\b([a-d])\s*[).:]\s*([^a-d)]+?)(?=(?:\s+[a-d]\s*[).:]|$))/gi)];
     if (subMatches.length >= 2) {
       subMatches.forEach((sm) => {
@@ -156,12 +169,10 @@ function parseAnswerSheetText(fullText) {
 
 function cleanSingleAnswer(raw) {
   let s = String(raw || '').trim();
-  // If working steps exist like "114÷3=38 1u=38 38x2=76", grab the final result after last '='
   if (s.includes('=')) {
     const afterEq = s.split('=').pop().trim();
     if (afterEq) s = afterEq;
   }
-  // Strip currency $ or trailing units like L, cm, kg when purely numeric
   const numOnly = s.replace(/^\$/, '').replace(/\s*(?:litres?|l|cm|m|kg|g|ml)$/i, '').trim();
   if (/^-?\d+(?:\.\d+)?$/.test(numOnly)) return Number(numOnly);
   return s;
@@ -192,18 +203,15 @@ function applyAnswersToQuestions(ansMap) {
   return matched;
 }
 
-// Extract main questions and sub-parts a), b), c) with full main stem included in part 'a'
 function detectQuestionsFromOcr(res, W, H, pageNum) {
-  const fullText = res.data.text || '';
+  const fullText = (res && res.data && res.data.text) || '';
 
-  // 1) Detect Cover Page (like Pg 1 of 9 INSTRUCTIONS TO CANDIDATES / WEIGHTED ASSESSMENT)
   if (/INSTRUCTIONS\s+TO\s+CANDIDATES|Total\s+Score|Parent'?s\s+Signature/i.test(fullText) && !/SECTION\s+[A-C]/i.test(fullText)) {
     state.pageKinds[String(pageNum)] = 'x';
     if (pageNum === state.pageNo) $('#pageKind').value = 'x';
     return { kind: 'x', count: 0 };
   }
 
-  // 2) Detect Answer Sheet (like Q1) ... Q2) ... Q14))
   const qMarkerCount = (fullText.match(/\bQ\s*\d{1,2}\s*[).:\-]/gi) || []).length;
   if (qMarkerCount >= 4 || /SCHOOL\s*:|JackExam/i.test(fullText)) {
     state.pageKinds[String(pageNum)] = 'a';
@@ -216,7 +224,9 @@ function detectQuestionsFromOcr(res, W, H, pageNum) {
   state.pageKinds[String(pageNum)] = 'q';
   if (pageNum === state.pageNo) $('#pageKind').value = 'q';
 
-  const words = (res.data.words || []).filter((w) => w.confidence > 30 && w.text && w.text.trim());
+  const words = ((res && res.data && res.data.words) || []).filter(
+    (w) => w && w.bbox && w.confidence > 30 && w.text && w.text.trim()
+  );
   words.sort((a, b) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0);
 
   const lines = [];
@@ -230,10 +240,8 @@ function detectQuestionsFromOcr(res, W, H, pageNum) {
     }
   }
 
-  // Ignore top header page stamp (y < 7% of page) and bottom footer "Pg X of Y" (y > 93% of page)
   const bodyLines = lines.filter((ln) => ln.yMid > H * 0.065 && ln.yMid < H * 0.935);
 
-  // Find main question starts: "1.", "4.", "10.", "12." in left margin (x < 26% of page width)
   const mainStarts = [];
   for (const ln of bodyLines) {
     ln.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
@@ -272,7 +280,6 @@ function detectQuestionsFromOcr(res, W, H, pageNum) {
       .replace(/^(?:Q)?\d{1,2}[.)]\s*/i, '')
       .trim();
 
-    // Detect sub-parts like "a)", "(a)", "b)", "(b)", "c)", "(c)", "d)", "(d)" inside this question block
     const subStarts = [];
     for (const ln of qLines) {
       ln.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
@@ -294,7 +301,6 @@ function detectQuestionsFromOcr(res, W, H, pageNum) {
     const topic = guessTopicFromText(fullQText);
 
     if (subStarts.length >= 2) {
-      // Split into 5a, 5b, 12a, 12b, 12c, 12d — first sub-part box starts at qTop so it includes the main diagram/stem!
       subStarts.forEach((sub, sIdx) => {
         const boxTop = sIdx === 0 ? qTop : Math.max(qTop, sub.yTop - 8);
         const boxBot = sIdx + 1 < subStarts.length ? subStarts[sIdx + 1].yTop - 6 : qBot;
@@ -358,14 +364,13 @@ $('#ocrDetectPage').onclick = async () => {
   $('#scanAllPages').disabled = true;
   try {
     setStatus(`Scanning page ${state.pageNo}…`);
-    await renderPage(state.pageNo);
-    const cv = $('#cv');
+    const off = await renderPageToOffscreen(state.pageNo);
     const worker = await Tesseract.createWorker('eng');
-    const res = await worker.recognize(cv);
+    const res = await worker.recognize(off.toDataURL('image/png'));
     await worker.terminate();
 
-    const out = detectQuestionsFromOcr(res, cv.width, cv.height, state.pageNo);
-    renderBoxes();
+    const out = detectQuestionsFromOcr(res, off.width, off.height, state.pageNo);
+    await renderPage(state.pageNo);
     renderQuestions();
     syncJson();
 
@@ -373,7 +378,7 @@ $('#ocrDetectPage').onclick = async () => {
     else if (out.kind === 'a') setStatus(`Answer sheet scanned: matched ${out.count} answer(s).`, 'ok');
     else setStatus(`Page ${state.pageNo}: detected ${out.count} question box(es).`, 'ok');
   } catch (err) {
-    setStatus('OCR error: ' + err.message, 'err');
+    setStatus('OCR error: ' + errMsg(err), 'err');
   } finally {
     $('#ocrDetectPage').disabled = false;
     $('#scanAllPages').disabled = false;
@@ -394,12 +399,10 @@ $('#scanAllPages').onclick = async () => {
 
     for (let p = 1; p <= state.numPages; p++) {
       setStatus(`Scanning page ${p} of ${state.numPages}…`);
-      await renderPage(p);
-      const cv = $('#cv');
-      // Pass ImageData directly so Tesseract never fails on live DOM canvas swaps
-      const imgData = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height);
-      const res = await worker.recognize(imgData);
-      const out = detectQuestionsFromOcr(res, cv.width, cv.height, p);
+      const off = await renderPageToOffscreen(p);
+      const dataUrl = off.toDataURL('image/png');
+      const res = await worker.recognize(dataUrl);
+      const out = detectQuestionsFromOcr(res, off.width, off.height, p);
       if (out.kind === 'q') qTotal += out.count;
       if (out.kind === 'a' && out.ansMap) {
         savedAnsMap = { ...savedAnsMap, ...out.ansMap };
@@ -420,9 +423,11 @@ $('#scanAllPages').onclick = async () => {
       'ok'
     );
   } catch (err) {
-    setStatus('Scan error: ' + err.message, 'err');
+    setStatus('Scan error: ' + errMsg(err), 'err');
   } finally {
-    if (worker) await worker.terminate();
+    if (worker) {
+      try { await worker.terminate(); } catch (_) {}
+    }
     $('#ocrDetectPage').disabled = false;
     $('#scanAllPages').disabled = false;
   }
