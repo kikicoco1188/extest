@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#1d2b53" />
   <link rel="manifest" href="manifest.json" />
-  <title>Scanned Exam PDF → JSON Box Tool</title>
+  <title>SG Exam PDF → JSON Extractor</title>
   <style>
     :root { --ink:#1d2b53; --bg:#f8f6f0; --card:#fff; --line:#d8d0be; --acc:#ffc93c; --bad:#c62828; --ok:#1b5e20; }
     * { box-sizing:border-box; }
@@ -40,7 +40,7 @@
 </head>
 <body>
   <div class="wrap">
-    <h1>Scanned Exam PDF → JSON Box Tool</h1>
+    <h1>SG Exam PDF → JSON Extractor</h1>
 
     <div class="card">
       <div class="grid">
@@ -50,11 +50,11 @@
         </div>
         <div>
           <label>Title</label>
-          <input id="pTitle" placeholder="Nanyang P6 Maths Prelim 2025" />
+          <input id="pTitle" placeholder="Raffles Girls P4 Maths WA1 2024" />
         </div>
         <div>
           <label>Level</label>
-          <input id="pLevel" value="P6" />
+          <input id="pLevel" value="P4" />
         </div>
         <div>
           <label>Subject</label>
@@ -62,22 +62,22 @@
         </div>
         <div>
           <label>School</label>
-          <input id="pSchool" placeholder="Nanyang" />
+          <input id="pSchool" placeholder="Raffles Girls" />
         </div>
         <div>
           <label>Year</label>
-          <input id="pYear" type="number" value="2025" />
+          <input id="pYear" type="number" value="2024" />
         </div>
         <div>
           <label>Term</label>
-          <input id="pTerm" placeholder="Prelim / SA1" />
+          <input id="pTerm" placeholder="WA1 / SA1 / Prelim" />
         </div>
       </div>
 
       <details style="margin-top:10px">
         <summary style="cursor:pointer;font-weight:700;font-size:.88rem">Optional: Paste Topic List (or leave blank to pick later in admin.html)</summary>
         <div style="margin-top:6px">
-          <textarea id="topicsList" rows="3" placeholder="Optional — paste one per line (e.g. P6: Percentage) to auto-match or pick from dropdown. Saved in browser."></textarea>
+          <textarea id="topicsList" rows="3" placeholder="Optional — paste one per line (e.g. P4: Whole Numbers) to auto-match or pick from dropdown. Saved in browser."></textarea>
         </div>
       </details>
 
@@ -88,7 +88,7 @@
         <select id="pageKind" style="width:auto">
           <option value="q">Page kind: Question (q)</option>
           <option value="a">Page kind: Answer sheet (a)</option>
-          <option value="x">Page kind: Skip (x)</option>
+          <option value="x">Page kind: Cover / Skip (x)</option>
         </select>
         <button id="scanAllPages" class="acc">Scan Entire PDF (All Pages)</button>
         <button id="ocrDetectPage" class="ghost">Scan This Page Only</button>
@@ -100,7 +100,7 @@
     <div class="card">
       <div class="bar">
         <strong>Page Preview</strong>
-        <span class="hint">Drag on blank page to draw a box (hold Shift when drawing a box to mark it as a shared picture/stem for parts a, b, c) · Click a box to move or resize bottom-right corner.</span>
+        <span class="hint">Drag on blank page to draw a box · Click a box to move or resize bottom-right corner.</span>
       </div>
       <div class="stage-wrap" id="stage">
         <canvas id="cv"></canvas>

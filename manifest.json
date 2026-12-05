@@ -1,6 +1,6 @@
 {
-  "name": "Scanned Exam PDF Box Tool",
-  "short_name": "ExamBox",
+  "name": "SG Exam PDF JSON Extractor",
+  "short_name": "SGExamJSON",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#f8f6f0",
